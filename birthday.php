@@ -22,6 +22,9 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     bd_fail('method_not_allowed', 405);
 }
 
+$contentType = isset($_SERVER['CONTENT_TYPE']) ? strtolower(trim(explode(';', $_SERVER['CONTENT_TYPE'])[0])) : '';
+if ($contentType !== 'application/json') bd_fail('unsupported_media_type', 415);
+
 // Настройки: тот же config.php, что у booking.php.
 $configFile = __DIR__ . '/config.php';
 if (!is_file($configFile)) bd_fail('service_not_configured', 503);
@@ -39,18 +42,14 @@ if (!is_array($catalog) || !isset($catalog['tickets'], $catalog['roomRule'], $ca
     bd_fail('catalog_unavailable', 503);
 }
 
-// Защита от потока заявок: не больше 6 за 10 минут с одного адреса (если нет доступа к временной папке — пропускаем).
-$ip = isset($_SERVER['REMOTE_ADDR']) ? $_SERVER['REMOTE_ADDR'] : 'unknown';
-$rlFile = rtrim(sys_get_temp_dir(), '/\\') . '/raketa_bd_' . md5($ip) . '.json';
-$now = time();
-$hits = array();
-if (is_readable($rlFile)) {
-    $old = json_decode((string)@file_get_contents($rlFile), true);
-    if (is_array($old)) $hits = array_values(array_filter($old, function ($t) use ($now) { return is_int($t) && $t > $now - 600; }));
+// The whole read/update of the counter is protected by one lock.
+require_once __DIR__ . '/request-guard.php';
+try {
+    if (!raketa_rate_allowed('birthday', 6, 600)) bd_fail('too_many_requests', 429);
+} catch (Throwable $e) {
+    error_log('birthday rate limiter unavailable');
+    bd_fail('service_unavailable', 503);
 }
-if (count($hits) >= 6) bd_fail('too_many_requests', 429);
-$hits[] = $now;
-@file_put_contents($rlFile, json_encode($hits), LOCK_EX);
 
 // Разбор запроса (не больше 64 КБ).
 $raw = file_get_contents('php://input', false, null, 0, 65537);
