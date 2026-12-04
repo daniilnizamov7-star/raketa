@@ -16,6 +16,61 @@
   }catch{ /* Draft storage is optional; personal details are never stored. */ }
   let menuType='main',menuCategory='',query='',visibleCount=12,busy=false;
   function node(tag,className,text){const e=document.createElement(tag);if(className)e.className=className;if(text!==undefined)e.textContent=text;return e;}
+  let lastAcceptedPayload = null;
+  let lastAcceptedResult = null;
+  let feedbackDialog = null;
+
+  function showSubmissionFeedback(kind, result, message) {
+    if (!feedbackDialog) {
+      feedbackDialog = node('dialog', 'party-feedback');
+      feedbackDialog.setAttribute('aria-labelledby', 'party-feedback-title');
+      document.body.append(feedbackDialog);
+      feedbackDialog.addEventListener('close', () => $('#party-submit').focus());
+      feedbackDialog.addEventListener('click', event => {
+        if (event.target !== feedbackDialog) return;
+        const bounds = feedbackDialog.getBoundingClientRect();
+        if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) feedbackDialog.close();
+      });
+    }
+    feedbackDialog.replaceChildren();
+    feedbackDialog.dataset.kind = kind;
+    const icon = node('div', 'party-feedback-icon', kind === 'success' ? '✓' : '!');
+    icon.setAttribute('aria-hidden', 'true');
+    const title = node('h2', '', kind === 'success' ? 'Заявка принята!' : kind === 'saved' ? 'План сохранён' : 'Отправка не подтверждена');
+    title.id = 'party-feedback-title';
+    feedbackDialog.append(icon, title);
+    if (Number.isSafeInteger(result.requestId) && result.requestId > 0) {
+      feedbackDialog.append(node('p', 'party-feedback-number', 'Заявка № ' + result.requestId));
+    }
+    feedbackDialog.append(node('p', 'party-feedback-message', message));
+    if (kind === 'success' && Number.isFinite(result.estimate?.total)) {
+      feedbackDialog.append(node('p', 'party-feedback-total', 'Предварительный итог — ' + money(result.estimate.total)));
+    }
+    if (kind !== 'success') {
+      const phoneLink = node('a', 'party-feedback-phone', '+7 (351) 216-36-26');
+      phoneLink.href = 'tel:+73512163626';
+      feedbackDialog.append(phoneLink);
+    }
+    const close = node('button', 'button party-feedback-close', kind === 'success' ? 'Понятно, спасибо!' : 'Вернуться к расчёту');
+    close.type = 'button';
+    close.addEventListener('click', () => feedbackDialog.close());
+    feedbackDialog.append(close);
+    if (!feedbackDialog.open) feedbackDialog.showModal();
+    close.focus();
+  }
+
+  function clearAcceptedButton() {
+    if (busy) return;
+    const button = $('#party-submit');
+    button.classList.remove('is-accepted');
+    button.textContent = 'Отправить заявку ↗';
+  }
+  form.addEventListener('input', clearAcceptedButton);
+  form.addEventListener('change', clearAcceptedButton);
+  form.addEventListener('click', event => {
+    if (event.target.closest('[data-party-plus], [data-party-minus], [data-party-remove], [data-party-remove-program], #party-clear')) clearAcceptedButton();
+  });
+
   function announce(text){$('#party-status').textContent=text;}
   function persist(){try{sessionStorage.setItem(storageKey,JSON.stringify({...state,notes:''}));}catch{}}
   function syncFields(){fields.date.value=state.date;fields.time.value=state.time;fields.children.value=state.children;fields.adults.value=state.adults;fields.birthday.checked=state.birthdayChildIncluded;fields.room.value=state.roomId;fields.animationConsult.checked=state.animationConsult;fields.menuConsult.checked=state.menuConsult;}
@@ -152,16 +207,53 @@
       announce('План праздника готов. Это локальная проверка: заявка менеджеру не отправлена.');
       let details=$('#party-demo-result');if(!details){details=node('details','party-demo-result');details.id='party-demo-result';details.append(node('summary','','Посмотреть состав заявки'),node('pre'));$('#party-preview-note').after(details);}details.querySelector('pre').textContent=`Имя: ${name}\nТелефон: ${phone}\n\n${planText(estimate)}`;details.open=true;return;
     }
-    busy=true;const button=$('#party-submit');button.disabled=true;button.textContent='Отправляем план…';announce('');
+    const fingerprint = JSON.stringify(payload);
+    if (fingerprint === lastAcceptedPayload) {
+      showSubmissionFeedback(lastAcceptedResult.kind, lastAcceptedResult.result, lastAcceptedResult.message);
+      return;
+    }
+    busy = true;
+    const button = $('#party-submit');
+    const controls = [...form.querySelectorAll('input, select, textarea, button')].map(control => [control, control.disabled]);
+    controls.forEach(([control]) => { control.disabled = true; });
+    form.setAttribute('aria-busy', 'true');
+    button.classList.remove('is-accepted');
+    button.textContent = 'Отправляем заявку…';
+    announce('');
     try{
       const response=await fetch('birthday.php',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)}),result=await response.json().catch(()=>({}));
       if(!response.ok||!result.ok){
-        if(result.error==='notification_unavailable'&&result.saved){announce(`План сохранён под номером ${result.requestId}, но уведомление менеджеру пока не подтверждено. Позвоните: +7 (351) 216-36-26 и назовите этот номер.`);return;}
+        if (result.error === 'notification_unavailable' && result.saved) {
+          const message = 'План сохранён, но доставка уведомления менеджеру пока не подтверждена. Позвоните в парк и назовите номер заявки.';
+          lastAcceptedPayload = fingerprint;
+          lastAcceptedResult = {kind: 'saved', result, message};
+          announce(`План № ${result.requestId} сохранён. Позвоните в парк для подтверждения.`);
+          showSubmissionFeedback('saved', result, message);
+          return;
+        }
         const messages={room_capacity_exceeded:'Выбранный зал не вмещает всех гостей. Измените зал или количество гостей.',room_min_children:'Банкетная комната доступна от 7 детей.',past_date:'Эта дата уже прошла. Выберите новую дату.',item_quantity_rule:'Проверьте минимальное количество выбранных блюд.',catalog_unavailable:'Каталог временно недоступен. Позвоните в парк: +7 (351) 216-36-26.',service_not_configured:'Форма пока не подключена к приёму заявок. Позвоните в парк: +7 (351) 216-36-26.'};throw new Error(messages[result.error]||'Не удалось подтвердить отправку. Ваш выбор сохранён; попробуйте позже или позвоните: +7 (351) 216-36-26.');
       }
-      const total=result.estimate?.total;announce(`Заявка № ${result.requestId} принята. Банкетный менеджер свяжется с вами, чтобы согласовать дату, зал и детали.${Number.isFinite(total)?` Предварительный итог: ${money(total)}.`:''}`);
-    }catch(error){announce(error.message||'Отправка не подтверждена. Позвоните: +7 (351) 216-36-26.');}
-    finally{busy=false;button.disabled=false;button.replaceChildren(document.createTextNode('Отправить заявку '),node('span','','↗'));}
+      const message = 'Банкетный менеджер свяжется с вами по указанному телефону, чтобы согласовать дату, зал и детали праздника.';
+      lastAcceptedPayload = fingerprint;
+      lastAcceptedResult = {kind: 'success', result, message};
+      announce(`Заявка № ${result.requestId} принята. Менеджер свяжется с вами.`);
+      showSubmissionFeedback('success', result, message);
+    } catch (error) {
+      const message = error instanceof TypeError
+        ? 'Связь с сервером прервалась. Отправка не подтверждена. Ваш расчёт и контакты сохранены на этой странице. Повторите попытку или позвоните в парк.'
+        : error.message || 'Отправка не подтверждена. Ваш расчёт и контакты сохранены на этой странице. Повторите попытку или позвоните в парк.';
+      announce(message);
+      showSubmissionFeedback('error', {}, message);
+    }
+    finally {
+      busy = false;
+      controls.forEach(([control, disabled]) => { control.disabled = disabled; });
+      form.removeAttribute('aria-busy');
+      const recorded = lastAcceptedPayload === fingerprint;
+      const confirmed = recorded && lastAcceptedResult.kind === 'success';
+      button.classList.toggle('is-accepted', confirmed);
+      button.textContent = recorded ? (confirmed ? 'Заявка принята ✓' : 'План сохранён') : 'Отправить заявку ↗';
+    }
   });
   window.RaketaPartyCalculator={selectRoom(id){if(state.children<7){announce('Комната доступна для компании от 7 детей. Сначала уточните состав гостей.');return false;}if(!catalog.rooms.some(r=>r.id===id))return false;state.roomId=id;syncFields();renderSummary();persist();return true;}};
   const summary=$('.party-summary');summary.id='party-summary';
