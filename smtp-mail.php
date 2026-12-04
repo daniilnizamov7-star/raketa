@@ -35,9 +35,9 @@ function bd_smtp_send($toCsv, $subject, $body) {
     );
     foreach ($rcpt as $r) $steps[] = array('RCPT TO:<' . $r . '>', '250');
     $steps[] = array('DATA', '354');
-    foreach ($steps as $s) {
+    foreach ($steps as $stepIndex => $s) {
         $res = $cmd($s[0], $s[1]);
-        if ($res !== true) { error_log('smtp: ' . ($s[0] === null ? 'banner' : substr($s[0], 0, 20)) . ' -> ' . trim(is_string($res) ? $res : '')); fclose($fp); return false; }
+        if ($res !== true) { $replyCode = is_string($res) && preg_match('/^[0-9]{3}/', $res, $match) ? $match[0] : 'unknown'; error_log('smtp: step ' . $stepIndex . ' failed, reply ' . $replyCode); fclose($fp); return false; }
     }
     $msg = "From: =?UTF-8?B?" . base64_encode('Ракета') . "?= <$user>\r\n"
         . 'To: ' . implode(', ', $rcpt) . "\r\n"

@@ -43,16 +43,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
 }
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') af_reply(405, array('ok' => false, 'error' => 'method_not_allowed'));
 
-// Защита от подбора пароля: не больше 8 неверных попыток за 10 минут с одного адреса.
-$ip = isset($_SERVER['REMOTE_ADDR']) ? $_SERVER['REMOTE_ADDR'] : 'unknown';
-$rlFile = rtrim(sys_get_temp_dir(), '/\\') . '/raketa_af_' . md5($ip) . '.json';
-$now = time();
-$fails = array();
-if (is_readable($rlFile)) {
-    $old = json_decode((string)@file_get_contents($rlFile), true);
-    if (is_array($old)) $fails = array_values(array_filter($old, function ($t) use ($now) { return is_int($t) && $t > $now - 600; }));
+require_once __DIR__ . '/request-guard.php';
+try {
+    if (!raketa_rate_allowed('afisha-failed-auth', 8, 600, false)) af_reply(429, array('ok' => false, 'error' => 'too_many_attempts'));
+} catch (Throwable $e) {
+    error_log('afisha rate limiter unavailable');
+    af_reply(503, array('ok' => false, 'error' => 'service_unavailable'));
 }
-if (count($fails) >= 8) af_reply(429, array('ok' => false, 'error' => 'too_many_attempts'));
 
 $raw = file_get_contents('php://input', false, null, 0, 3 * 1024 * 1024);
 $in = json_decode((string)$raw, true);
@@ -60,8 +57,12 @@ if (!is_array($in)) af_reply(400, array('ok' => false, 'error' => 'invalid_json'
 
 $pass = isset($in['password']) && is_string($in['password']) ? trim($in['password']) : '';
 if (!defined('AFISHA_PASS_HASH') || AFISHA_PASS_HASH === '' || $pass === '' || !password_verify($pass, AFISHA_PASS_HASH)) {
-    $fails[] = $now;
-    @file_put_contents($rlFile, json_encode($fails), LOCK_EX);
+    try {
+        if (!raketa_rate_allowed('afisha-failed-auth', 8, 600)) af_reply(429, array('ok' => false, 'error' => 'too_many_attempts'));
+    } catch (Throwable $e) {
+        error_log('afisha rate limiter unavailable');
+        af_reply(503, array('ok' => false, 'error' => 'service_unavailable'));
+    }
     af_reply(403, array('ok' => false, 'error' => 'wrong_password'));
 }
 if (!empty($in['check'])) af_reply(200, array('ok' => true, 'checked' => true)); // только проверка пароля

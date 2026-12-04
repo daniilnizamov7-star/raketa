@@ -1,4 +1,11 @@
 Options -Indexes
-<FilesMatch "^(config(?:\.example)?\.php|birthday-engine\.php|birthday-catalog\.json|test\.php|\..*|.*\.(sql|log|bak|zip))$">
+LimitRequestBody 4194304
+<FilesMatch "^(config(?:\.example)?\.php|birthday-engine\.php|birthday-catalog\.json|smtp-mail\.php|request-guard\.php|test\.php|\..*|.*\.(sql|log|bak|zip))$">
     Require all denied
 </FilesMatch>
+<IfModule mod_headers.c>
+    Header always set X-Content-Type-Options "nosniff"
+    Header always set X-Frame-Options "DENY"
+    Header always set Referrer-Policy "strict-origin-when-cross-origin"
+    Header always set Content-Security-Policy "frame-ancestors 'none'; object-src 'none'; base-uri 'self'"
+</IfModule>
